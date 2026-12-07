@@ -201,7 +201,9 @@ def explain_http_error(code, text):
     if code == 404:
         return "404 找不到：AI_ENDPOINT 網址打錯，或 AI_MODEL 不是你在 Azure 的「部署名稱」"
     if code == 429:
-        return "429 太頻繁或額度用完：稍等一分鐘再試，或到 Azure 調高部署的 TPM 配額"
+        return "429 太頻繁或額度用完：稍等一分鐘再試；若是今天額度用完，換另一個模型或明天再試"
+    if code == 503 or code == 500 or code == 502:
+        return str(code) + " 對方伺服器忙碌（不是你的設定錯）：稍後再試，或在 AI_MODEL 多寫一個備用模型（用逗號分隔）"
     if code == 400:
         return "400 請求格式被拒：" + text[:150]
     return str(code) + " 錯誤：" + text[:150]
@@ -214,21 +216,18 @@ def set_status(ok, message):
     LAST_STATUS["time"] = datetime.now().strftime("%H:%M:%S")
 
 
-def call_llm(system_prompt, user_text):
-    """呼叫語言模型並回傳文字；USE_AI 關閉、無金鑰、逾時、錯誤一律回傳 None（原因記在 LAST_STATUS）。
-    呼叫前必須已遮蔽個資"""
-    if not is_ai_enabled():
-        return None
-    url, headers, model, problem = build_request()
-    if problem != "":
-        set_status(False, problem)
-        print("[AI] 設定有誤，改用規則版：", problem)
-        return None
-    timeout = 10
-    try:
-        timeout = float(os.getenv("AI_TIMEOUT", "10"))
-    except ValueError:
-        timeout = 10
+def model_list(model_text):
+    """AI_MODEL 可以用逗號寫好幾個模型，例如「gemini-3.8-flash,gemini-4-hydrogen」→ 依序嘗試"""
+    models = []
+    for m in model_text.split(","):
+        m = m.strip()
+        if m != "" and m not in models:
+            models.append(m)
+    return models
+
+
+def call_one_model(url, headers, model, system_prompt, user_text, timeout):
+    """呼叫一個模型；回傳 (文字或 None, 失敗原因, 要不要換下一個模型試試看)"""
     body = {
         "model": model,
         "messages": [
@@ -239,26 +238,53 @@ def call_llm(system_prompt, user_text):
     try:
         response = requests.post(url, headers=headers, json=body, timeout=timeout)
     except requests.exceptions.Timeout:
-        set_status(False, "逾時：超過 " + str(timeout) + " 秒沒有回應（網路慢可把 AI_TIMEOUT 調大）")
-        return None
-    except Exception as error:   # 斷網、網址格式錯誤等
-        set_status(False, "連線失敗：" + str(error)[:150])
-        return None
+        return None, model + " 逾時：超過 " + str(timeout) + " 秒沒有回應（可把 AI_TIMEOUT 調大）", True
+    except Exception as error:   # 斷網、網址格式錯誤等 → 換模型也沒用
+        return None, "連線失敗：" + str(error)[:150], False
     if response.status_code != 200:
-        message = explain_http_error(response.status_code, response.text)
-        set_status(False, message)
-        print("[AI] 呼叫失敗，改用規則版：", message)
-        return None
+        message = model + "：" + explain_http_error(response.status_code, response.text)
+        # 金鑰錯誤（401／403）換模型也一樣會失敗；其他（忙碌、額度、模型名稱錯）可以換下一個試試
+        return None, message, response.status_code not in (401, 403)
     try:
         content = response.json()["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
-        set_status(False, "回應格式看不懂：" + response.text[:150])
-        return None
+        return None, model + " 回應格式看不懂：" + response.text[:150], True
     if not isinstance(content, str) or content.strip() == "":
-        set_status(False, "AI 回了空白內容")
+        return None, model + " 回了空白內容", True
+    return content, "", False
+
+
+def call_llm(system_prompt, user_text):
+    """呼叫語言模型並回傳文字；USE_AI 關閉、無金鑰、逾時、錯誤一律回傳 None（原因記在 LAST_STATUS）。
+    AI_MODEL 有好幾個時，第一個忙碌或失敗就自動換下一個。呼叫前必須已遮蔽個資"""
+    if not is_ai_enabled():
         return None
-    set_status(True, "成功（模型：" + model + "）")
-    return content
+    url, headers, model_text, problem = build_request()
+    if problem != "":
+        set_status(False, problem)
+        print("[AI] 設定有誤，改用規則版：", problem)
+        return None
+    timeout = 10
+    try:
+        timeout = float(os.getenv("AI_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10
+    problems = []
+    for model in model_list(model_text):
+        content, message, try_next = call_one_model(url, headers, model, system_prompt, user_text, timeout)
+        if content is not None:
+            note = ""
+            if len(problems) > 0:
+                note = "；前面的模型失敗已自動換用"
+            set_status(True, "成功（模型：" + model + note + "）")
+            return content
+        problems.append(message)
+        if not try_next:
+            break
+    message = "｜".join(problems)
+    set_status(False, message)
+    print("[AI] 呼叫失敗，改用規則版：", message)
+    return None
 
 
 def ask_json(system_prompt, user_text):

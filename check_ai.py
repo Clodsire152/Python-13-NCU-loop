@@ -29,12 +29,14 @@ def main():
         print("❌ AI 沒有接通：", result["message"])
         print()
         print("常見修法：")
-        print("  1. .env 裡 USE_AI=true（全部小寫）")
-        print("  2. AI_PROVIDER=azure")
-        print("  3. AI_ENDPOINT 只填到 .com，例如 https://ncu-loop-ai.openai.azure.com")
-        print("  4. AI_MODEL 填 Azure 裡的「部署名稱」（Deployments 頁面那一欄）")
-        print("  5. AI_API_KEY 從 Azure 資源的「金鑰與端點」複製 KEY 1，前後不要有空白")
-        print("  6. 改完 .env 要重新執行這個檢查（Streamlit 也要重新啟動）")
+        print("  ・.env 裡 USE_AI=true（全部小寫），改完要存檔再重跑這個檢查（Streamlit 也要重新啟動）")
+        print("  ・401／400 API key：金鑰貼錯或前後有空白")
+        print("  ・404：模型名稱打錯（Gemini 看 AI Studio 右上角灰色小字；Azure 填部署名稱）")
+        print("  ・429：額度用完，等一分鐘或換模型")
+        print("  ・503：對方伺服器忙碌，不是你的錯 → 稍後再試，或 AI_MODEL 用逗號多寫一個備用模型")
+        print("    例：AI_MODEL=gemini-3.8-flash,gemini-4-hydrogen")
+        if ai_helper.ai_config_summary()["AI_PROVIDER"] == "azure":
+            print("  ・Azure：AI_ENDPOINT 只填到 .com，AI_MODEL 填「部署名稱」")
     print("=" * 50)
 
 

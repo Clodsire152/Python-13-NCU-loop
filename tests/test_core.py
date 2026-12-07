@@ -726,6 +726,11 @@ def test_scam_words_expanded():
     assert len(ai_helper.detect_scam_risk("恭喜中獎，先付運費")) >= 2
 
 
+def test_model_list_and_503_message():
+    assert ai_helper.model_list("gemini-3.8-flash, gemini-4-hydrogen,,gemini-3.8-flash") == ["gemini-3.8-flash", "gemini-4-hydrogen"]
+    assert "忙碌" in ai_helper.explain_http_error(503, "")
+
+
 def run_all():
     """依序執行所有 test_ 函式"""
     names = sorted(globals().keys())

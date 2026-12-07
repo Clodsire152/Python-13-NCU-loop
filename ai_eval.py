@@ -9,6 +9,7 @@
 #    AI 每次回答可能略有不同，建議跑 2～3 次、引用時寫範圍。
 
 import os
+import time
 from datetime import datetime, timedelta
 
 import ai_helper
@@ -16,6 +17,17 @@ import campus_map
 import lostfound
 
 LEVELS = {"通過": 0, "提醒": 1, "禁止": 2}
+
+
+def pause():
+    """每題 AI 之間暫停幾秒，避免免費方案「每分鐘次數」超過上限（429 錯誤）
+    暫停秒數可在 .env 設定 AI_EVAL_PAUSE（預設 7 秒；付費方案可設 0）"""
+    try:
+        seconds = float(os.getenv("AI_EVAL_PAUSE", "7"))
+    except ValueError:
+        seconds = 7
+    if seconds > 0:
+        time.sleep(seconds)
 
 
 def day(offset):
@@ -112,6 +124,7 @@ def main():
     """跑全部題目，印出並寫入 docs/ai-eval-result.md"""
     ai_on = ai_helper.is_ai_enabled()
     if ai_on:
+        print("AI 評測開始：每題之間會暫停幾秒避免超過免費額度，全部約需 2～3 分鐘…")
         test = ai_helper.test_connection()
         if not test["ok"]:
             print("❌ AI 連線失敗：", test["message"], "→ 先執行 python check_ai.py 修好再評測")
@@ -123,6 +136,7 @@ def main():
         rule_ok = check_parse(ai_helper.rule_parse_item(case["text"]), case)
         ai_cell = "未啟用"
         if ai_on:
+            pause()
             r = ai_helper.parse_form_text(case["text"], "item")
             ai_ok = check_parse(r["data"], case)
             ai_cell = mark(ai_ok) + "（" + r["source"] + "）"
@@ -140,6 +154,7 @@ def main():
         rule_ok = check_task(rule_level, case)
         ai_cell = "未啟用"
         if ai_on:
+            pause()
             r = ai_helper.check_task_rules(case["title"], case["desc"])
             ai_ok = check_task(r["data"]["level"], case)
             ai_cell = mark(ai_ok) + " " + r["data"]["level"] + "（" + r["source"] + "）"
@@ -157,6 +172,7 @@ def main():
         rule_ok = len(rule_list) > 0 and rule_list[0]["item"]["id"] == case["answer"]
         ai_cell = "未啟用"
         if ai_on:
+            pause()
             r = ai_helper.smart_matches(case["target"], case["items"])
             ai_ok = len(r["data"]) > 0 and r["data"][0]["item"]["id"] == case["answer"]
             ai_cell = mark(ai_ok) + "（" + r["source"] + "）"
