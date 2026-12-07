@@ -5,7 +5,7 @@
 #   2. 雙軌保底：USE_AI=false 或 AI 失敗／逾時／格式錯誤 → 自動退回規則版，畫面不報錯
 #   3. 標示來源：雙軌函式統一回傳 {"data": 結果, "source": "AI" 或 "規則"}
 #   4. 最小資料：任何文字送進 AI 前都先經過 mask_sensitive；驗證答案「絕不」送給 AI
-#   5. 不編造：地點只能出自 SAFE_SPOTS、推薦只能出自現有活動、配對只能從規則候選中排序
+#   5. 不編造：地點只能出自 SAFE_SPOTS、推薦只能出自現有活動、配對只能從「真實刊登」中挑選
 #   6. 輸出驗證：AI 回傳的 JSON 欄位、列舉值、id 都要檢查，不合法就當作失敗
 #   7. 安全規則不外包：任務「禁止」只由規則判定，AI 只能把「通過」加嚴成「提醒」
 
@@ -25,6 +25,9 @@ try:
 except ImportError:
     pass
 
+import campus_map
+import lostfound
+import safe_text
 from lostfound import CATEGORIES, score_pair
 from tasks import TASK_TYPES
 from events import EVENT_CATEGORIES
@@ -49,7 +52,7 @@ OBJECT_WORDS = [
     ["藍牙耳機", "3C電子"], ["無線耳機", "3C電子"], ["耳機", "3C電子"], ["AirPods", "3C電子"],
     ["筆電", "3C電子"], ["平板", "3C電子"], ["手機", "3C電子"], ["行動電源", "3C電子"],
     ["充電器", "3C電子"], ["充電線", "3C電子"], ["隨身碟", "3C電子"], ["計算機", "3C電子"], ["滑鼠", "3C電子"],
-    ["保溫水壺", "雨傘水壺"], ["保溫瓶", "雨傘水壺"], ["水壺", "雨傘水壺"], ["水瓶", "雨傘水壺"],
+    ["保溫水壺", "雨傘水壺"], ["保溫瓶", "雨傘水壺"], ["保溫杯", "雨傘水壺"], ["水壺", "雨傘水壺"], ["水瓶", "雨傘水壺"],
     ["環保杯", "雨傘水壺"], ["折疊傘", "雨傘水壺"], ["雨傘", "雨傘水壺"], ["傘", "雨傘水壺"],
     ["外套", "衣物配件"], ["帽子", "衣物配件"], ["圍巾", "衣物配件"], ["眼鏡", "衣物配件"],
     ["手錶", "衣物配件"], ["手環", "衣物配件"], ["項鍊", "衣物配件"], ["背包", "衣物配件"], ["包包", "衣物配件"],
@@ -60,7 +63,7 @@ OBJECT_WORDS = [
 COLOR_WORDS = ["黑色", "白色", "灰色", "紅色", "粉紅色", "粉色", "橘色", "黃色", "綠色", "藍色",
                "深藍色", "淺藍色", "紫色", "咖啡色", "棕色", "銀色", "金色", "透明"]
 
-LOST_WORDS = ["掉了", "遺失", "不見", "弄丟", "丟了", "找不到", "忘在", "遺落"]
+LOST_WORDS = ["掉了", "遺失", "不見", "弄丟", "丟了", "找不到", "忘在", "遺落", "落在", "忘了拿"]
 FOUND_WORDS = ["撿到", "拾獲", "發現", "有人掉", "誰的", "失主"]
 
 TASK_TYPE_WORDS = [
@@ -92,10 +95,13 @@ TASK_WARNING = [
 
 # 私訊防詐關鍵字（送出前提醒，由使用者決定）
 SCAM_WORDS = [
-    ["要求匯款或先付錢", ["匯款", "轉帳", "先付", "訂金", "押金", "運費", "ATM", "超商代碼", "遊戲點數"]],
-    ["索取驗證碼或密碼", ["驗證碼", "簡訊碼", "密碼", "OTP"]],
-    ["引導到站外聯絡", ["加賴", "加LINE", "LINE ID", "line id", "加我line", "IG私訊", "私下聯絡"]],
-    ["包含外部連結", ["http://", "https://", "bit.ly", "reurl"]],
+    ["要求匯款或先付錢", ["匯款", "轉帳", "先付", "訂金", "押金", "保證金", "運費", "到付", "代墊", "ATM", "超商代碼",
+                    "遊戲點數", "點數卡", "Apple 卡", "禮物卡"]],
+    ["索取驗證碼、密碼或證件", ["驗證碼", "簡訊碼", "密碼", "OTP", "認證碼", "身分證正反面", "存摺", "提款卡"]],
+    ["引導到站外聯絡（站外比較難追蹤）", ["加賴", "加LINE", "LINE ID", "line id", "加我line", "賴我", "IG私訊", "私下聯絡",
+                              "telegram", "TG", "微信", "WeChat", "加好友"]],
+    ["可疑的好康", ["中獎", "免費送", "抽獎", "領獎", "高報酬", "兼職", "日領"]],
+    ["包含外部連結（站內不會變成可點的連結）", ["http://", "https://", "www.", "bit.ly", "reurl", "tinyurl", "lihi"]],
 ]
 
 # 驗證問題模板（AI-5 規則版）
@@ -115,6 +121,24 @@ WEEKDAY_WORDS = ["一", "二", "三", "四", "五", "六", "日"]
 # ======================================================================
 # 1. 呼叫語言模型（唯一出口）
 # ======================================================================
+#
+# 支援兩種來源（在 .env 設定 AI_PROVIDER）：
+#   azure（推薦，微軟合辦比賽）：Azure OpenAI／Microsoft Foundry
+#       AI_ENDPOINT = https://你的資源名稱.openai.azure.com   （只填到 .com 就好）
+#       AI_MODEL    = 你部署模型時取的「部署名稱」（不是模型名稱，除非兩者一樣）
+#       AI_API_KEY  = 資源的「金鑰」
+#   openai_compatible（備案）：任何相容 OpenAI chat/completions 格式的服務
+#       AI_ENDPOINT = 服務的 base URL（例如 Gemini 的 https://generativelanguage.googleapis.com/v1beta/openai）
+#       AI_MODEL    = 模型名稱
+#
+# ⚠️ 舊版預設的 GitHub Models 已在 2026-07-30 停止服務，不能再用。
+
+# 最近一次 AI 呼叫的結果（給畫面上的「AI 狀態」與 check_ai.py 顯示失敗原因）
+LAST_STATUS = {"ok": None, "message": "尚未呼叫", "time": ""}
+# 快取：同樣的問題不重複問 AI（省額度、Demo 更快）。key 是「提示詞＋內容」
+_CACHE = {}
+CACHE_LIMIT = 300
+
 
 def is_ai_enabled():
     """USE_AI=true 且有金鑰時回傳 True"""
@@ -123,74 +147,162 @@ def is_ai_enabled():
     return use_ai and key != "" and requests is not None
 
 
+def ai_config_summary():
+    """目前的 AI 設定（金鑰只顯示前後幾碼），給診斷畫面用"""
+    key = os.getenv("AI_API_KEY", "").strip()
+    shown = "（未設定）"
+    if len(key) > 8:
+        shown = key[:4] + "…" + key[-4:]
+    elif key != "":
+        shown = "（太短，可能貼錯）"
+    return {
+        "USE_AI": os.getenv("USE_AI", "false"),
+        "AI_PROVIDER": os.getenv("AI_PROVIDER", "azure"),
+        "AI_ENDPOINT": os.getenv("AI_ENDPOINT", "（未設定）"),
+        "AI_MODEL": os.getenv("AI_MODEL", "（未設定）"),
+        "AI_API_KEY": shown,
+        "AI_TIMEOUT": os.getenv("AI_TIMEOUT", "10"),
+    }
+
+
+def build_request():
+    """依 .env 組出 (網址, headers, 模型名稱, 錯誤訊息)；設定有誤時錯誤訊息不是空字串"""
+    provider = os.getenv("AI_PROVIDER", "azure").strip().lower()
+    key = os.getenv("AI_API_KEY", "").strip()
+    endpoint = os.getenv("AI_ENDPOINT", "").strip().rstrip("/")
+    model = os.getenv("AI_MODEL", "").strip()
+    if provider == "github":
+        return "", {}, "", "GitHub Models 已在 2026-07-30 停止服務，請改用 AI_PROVIDER=azure（見 README）"
+    if endpoint == "":
+        return "", {}, "", "AI_ENDPOINT 沒有設定"
+    if model == "":
+        return "", {}, "", "AI_MODEL 沒有設定（Azure 要填「部署名稱」）"
+    if provider == "azure":
+        url = endpoint
+        if "/chat/completions" not in url:
+            url = endpoint + "/openai/v1/chat/completions"     # Azure OpenAI v1 API
+        headers = {"api-key": key, "Content-Type": "application/json"}
+    elif provider == "openai_compatible":
+        url = endpoint
+        if "/chat/completions" not in url:
+            url = endpoint + "/chat/completions"
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    else:
+        return "", {}, "", "AI_PROVIDER 只能是 azure 或 openai_compatible，現在是「" + provider + "」"
+    return url, headers, model, ""
+
+
+def explain_http_error(code, text):
+    """把常見的錯誤狀態碼翻成中文建議"""
+    if code == 401:
+        return "401 金鑰錯誤：AI_API_KEY 貼錯、多了空白，或用了別的資源的金鑰"
+    if code == 403:
+        return "403 沒有權限：這把金鑰不能用這個資源／模型（或學生方案的區域限制）"
+    if code == 404:
+        return "404 找不到：AI_ENDPOINT 網址打錯，或 AI_MODEL 不是你在 Azure 的「部署名稱」"
+    if code == 429:
+        return "429 太頻繁或額度用完：稍等一分鐘再試，或到 Azure 調高部署的 TPM 配額"
+    if code == 400:
+        return "400 請求格式被拒：" + text[:150]
+    return str(code) + " 錯誤：" + text[:150]
+
+
+def set_status(ok, message):
+    """記錄最近一次 AI 呼叫的結果"""
+    LAST_STATUS["ok"] = ok
+    LAST_STATUS["message"] = message
+    LAST_STATUS["time"] = datetime.now().strftime("%H:%M:%S")
+
+
 def call_llm(system_prompt, user_text):
-    """呼叫語言模型並回傳文字；USE_AI 關閉、無金鑰、逾時、錯誤一律回傳 None。呼叫前必須已遮蔽個資"""
+    """呼叫語言模型並回傳文字；USE_AI 關閉、無金鑰、逾時、錯誤一律回傳 None（原因記在 LAST_STATUS）。
+    呼叫前必須已遮蔽個資"""
     if not is_ai_enabled():
         return None
-
-    provider = os.getenv("AI_PROVIDER", "github").strip().lower()
-    key = os.getenv("AI_API_KEY", "").strip()
-    timeout = 5
+    url, headers, model, problem = build_request()
+    if problem != "":
+        set_status(False, problem)
+        print("[AI] 設定有誤，改用規則版：", problem)
+        return None
+    timeout = 10
     try:
-        timeout = float(os.getenv("AI_TIMEOUT", "5"))
+        timeout = float(os.getenv("AI_TIMEOUT", "10"))
     except ValueError:
-        timeout = 5
-
+        timeout = 10
     body = {
+        "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": mask_sensitive(user_text)},   # 保險：再遮蔽一次
         ],
-        "temperature": 0.2,
     }
-
-    if provider == "azure":
-        # Azure OpenAI：AI_ENDPOINT 填完整網址（含 deployments/部署名稱/chat/completions?api-version=...）
-        url = os.getenv("AI_ENDPOINT", "").strip()
-        headers = {"api-key": key, "Content-Type": "application/json"}
-    else:
-        # GitHub Models（預設）：免費、用 GitHub 帳號的 Personal Access Token
-        url = os.getenv("AI_ENDPOINT", "").strip()
-        if url == "":
-            url = "https://models.github.ai/inference/chat/completions"
-        headers = {
-            "Authorization": "Bearer " + key,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Content-Type": "application/json",
-        }
-        body["model"] = os.getenv("AI_MODEL", "openai/gpt-4.1-mini").strip()
-
-    if url == "":
-        return None
     try:
         response = requests.post(url, headers=headers, json=body, timeout=timeout)
-        if response.status_code != 200:
-            print("[AI] 呼叫失敗，狀態碼：", response.status_code, response.text[:200])
-            return None
-        result = response.json()
-        return result["choices"][0]["message"]["content"]
-    except Exception as error:   # 任何錯誤（逾時、斷網、格式不同）都退回規則版
-        print("[AI] 呼叫發生錯誤，改用規則版：", error)
+    except requests.exceptions.Timeout:
+        set_status(False, "逾時：超過 " + str(timeout) + " 秒沒有回應（網路慢可把 AI_TIMEOUT 調大）")
         return None
+    except Exception as error:   # 斷網、網址格式錯誤等
+        set_status(False, "連線失敗：" + str(error)[:150])
+        return None
+    if response.status_code != 200:
+        message = explain_http_error(response.status_code, response.text)
+        set_status(False, message)
+        print("[AI] 呼叫失敗，改用規則版：", message)
+        return None
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        set_status(False, "回應格式看不懂：" + response.text[:150])
+        return None
+    if not isinstance(content, str) or content.strip() == "":
+        set_status(False, "AI 回了空白內容")
+        return None
+    set_status(True, "成功（模型：" + model + "）")
+    return content
 
 
 def ask_json(system_prompt, user_text):
-    """呼叫 AI 並把回答解析成 dict；失敗回傳 None"""
+    """呼叫 AI 並把回答解析成 dict；失敗回傳 None。同樣的問題會用快取，不重複呼叫"""
+    if not is_ai_enabled():
+        return None
+    cache_key = system_prompt + "\n---\n" + user_text
+    if cache_key in _CACHE:
+        return _CACHE[cache_key]
     text = call_llm(system_prompt + "\n只輸出一個 JSON 物件，不要加任何說明文字或 ``` 符號。", user_text)
     if text is None:
         return None
     start = text.find("{")
     end = text.rfind("}")
     if start == -1 or end == -1:
+        set_status(False, "AI 沒有回傳 JSON（已改用規則版）")
         return None
     try:
         data = json.loads(text[start:end + 1])
     except json.JSONDecodeError:
+        set_status(False, "AI 回傳的 JSON 格式錯誤（已改用規則版）")
         return None
-    if isinstance(data, dict):
-        return data
-    return None
+    if not isinstance(data, dict):
+        return None
+    data = safe_text.clean_json(data)     # AI 的文字也清理（避免被刊登內容誘導輸出連結）
+    if len(_CACHE) >= CACHE_LIMIT:
+        _CACHE.clear()
+    _CACHE[cache_key] = data
+    return data
+
+
+def test_connection():
+    """實際問 AI 一個小問題，回傳 {"ok", "message", "reply", "config"}（給診斷按鈕與 check_ai.py 用）"""
+    config = ai_config_summary()
+    if os.getenv("USE_AI", "false").strip().lower() != "true":
+        return {"ok": False, "message": "USE_AI 不是 true（目前只用規則版）", "reply": "", "config": config}
+    if os.getenv("AI_API_KEY", "").strip() == "":
+        return {"ok": False, "message": "AI_API_KEY 沒有設定", "reply": "", "config": config}
+    if requests is None:
+        return {"ok": False, "message": "沒有安裝 requests 套件（pip install -r requirements.txt）", "reply": "", "config": config}
+    reply = call_llm("你是連線測試。只回答兩個字：成功", "請回答")
+    if reply is None:
+        return {"ok": False, "message": LAST_STATUS["message"], "reply": "", "config": config}
+    return {"ok": True, "message": LAST_STATUS["message"], "reply": reply.strip()[:50], "config": config}
 
 
 def wrap(data, source):
@@ -308,11 +420,16 @@ def parse_time_word(text):
 
 
 def find_location(text):
-    """從文字找出第一個符合的校內地點"""
+    """從文字找出校內地點：先比對常用地點清單，再比對地圖上每個區域的別名（取最長的）"""
     for place in LOCATIONS:
         if place in text:
             return place
-    return ""
+    best = ""
+    for zone in campus_map.ZONES:
+        for alias in zone["aliases"]:
+            if len(alias) >= 2 and alias in text and len(alias) > len(best):
+                best = alias
+    return best
 
 
 def find_object(text):
@@ -680,6 +797,78 @@ def rerank_matches(item, candidates):
         if r["item"]["id"] not in used:
             new_order.append(r)
     return wrap(new_order, "AI")
+
+
+LEVEL_ORDER = {"高": 0, "中": 1, "低": 2}
+
+
+def get_match_sort_key(m):
+    """排序用：AI 判斷等級優先，同等級再看規則分數（分數高的排前面）"""
+    return LEVEL_ORDER.get(m.get("ai_level", "低"), 2) * 1000 - m["score"]
+
+
+def smart_matches(item, items):
+    """AI-2 智慧配對（主要入口）
+    規則版：依配對評分表找出 ≥ 門檻的前 3 名。
+    AI 版：先用規則「放寬門檻」找出最多 8 個可能的候選（同時間範圍、種類相反），
+           再請 AI 讀描述判斷「是不是同一件東西」（高／中／低）並寫理由。
+           這樣 AI 能找回「描述用詞不同、規則分數不夠」的配對，也能在規則同分時分出誰比較像。
+    回傳 wrap([{"item", "score", "detail", "reason", "ai_level", "rule_found"}], 來源)"""
+    rule = lostfound.find_matches(item, items, 3)
+    rule_ids = []
+    rule_result = []
+    for c in rule:
+        rule_ids.append(c["item"]["id"])
+        rule_result.append({"item": c["item"], "score": c["score"], "detail": c.get("detail", []),
+                            "reason": rule_match_reason(item, c["item"]), "ai_level": "", "rule_found": True})
+    if not is_ai_enabled():
+        return wrap(rule_result, "規則")
+    wide = lostfound.find_matches(item, items, 8, 0)
+    if len(wide) == 0:
+        return wrap(rule_result, "規則")
+
+    lines = ""
+    lookup = {}
+    for c in wide:
+        lookup[c["item"]["id"]] = c
+        lines = lines + public_item_text(c["item"]) + "\n"
+    prompt = ("你是校園失物招領的比對助手。下面有一筆刊登，以及幾筆時間相近的候選。"
+              "請逐一判斷每個候選和刊登是不是「同一件物品」：高＝很可能是、中＝有可能、低＝不太像。"
+              "要考慮顏色、款式、貼紙或吊飾等特徵、地點和時間；不同的人會用不同說法描述同一個東西"
+              "（例如保溫瓶和水壺、錢包和皮夾）。只能使用候選中出現的 id，每筆理由 40 字內，不要編造描述裡沒有的特徵。"
+              "格式：{\"results\": [{\"id\": 數字, \"level\": \"高\" 或 \"中\" 或 \"低\", \"reason\": \"...\"}]}")
+    ai = ask_json(prompt, "刊登：" + public_item_text(item) + "\n候選：\n" + lines)
+    if ai is None or not isinstance(ai.get("results"), list) or len(ai["results"]) == 0:
+        return wrap(rule_result, "規則")
+
+    judged = []
+    seen = []
+    for entry in ai["results"]:
+        if not isinstance(entry, dict):
+            return wrap(rule_result, "規則")
+        entry_id = entry.get("id")
+        level = entry.get("level")
+        if entry_id not in lookup or entry_id in seen or level not in LEVEL_ORDER:
+            return wrap(rule_result, "規則")      # 出現不存在的 id 或亂寫等級 → 視為捏造，整份不用
+        seen.append(entry_id)
+        c = lookup[entry_id]
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or reason.strip() == "" or len(reason) > 80:
+            reason = rule_match_reason(item, c["item"])
+        judged.append({"item": c["item"], "score": c["score"], "detail": c.get("detail", []), "reason": reason,
+                       "ai_level": level, "rule_found": entry_id in rule_ids})
+
+    keep = []
+    for m in judged:
+        # AI 說「低」的就不列出；但規則本來就找到的，AI 不能讓它消失（人在迴圈：交給使用者判斷）
+        if m["ai_level"] in ("高", "中") or m["rule_found"]:
+            keep.append(m)
+    for r in rule_result:                          # AI 漏掉沒判斷到的規則候選也補回來
+        if r["item"]["id"] not in seen:
+            r["ai_level"] = "未判斷"
+            keep.append(r)
+    keep = sorted(keep, key=get_match_sort_key)
+    return wrap(keep[:3], "AI")
 
 
 # ======================================================================

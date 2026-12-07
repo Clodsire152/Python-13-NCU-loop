@@ -7,6 +7,7 @@
 #   3. 檢舉＋封鎖：任何一方可檢舉（記錄原因與討論串 id），封鎖後雙方都不能再傳訊息
 #   4. 訊息長度上限 300 字，避免灌爆檔案
 
+import safe_text
 from storage import now_text
 
 MAX_MESSAGE_LEN = 300
@@ -28,6 +29,7 @@ def open_thread(threads, target_type, target, peer, claim_answers):
     verified = "不適用"
     if target_type == "item" and target.get("kind") == "拾獲":
         verified = "未驗證"
+        claim_answers = safe_text.clean_list(claim_answers, 60)
     else:
         claim_answers = []
 
@@ -90,13 +92,11 @@ def next_message_id(thread):
 
 def send_message(thread, sender, text, kind):
     """附加一則訊息並更新時間；非參與者、空白訊息則原樣回傳（系統訊息不檢查參與者）"""
-    text = text.strip()
+    text = safe_text.clean_input(text, MAX_MESSAGE_LEN)   # 連結不會變成可點的、HTML 不會生效
     if text == "":
         return thread
     if kind != "system" and not is_participant(thread, sender):
         return thread
-    if len(text) > MAX_MESSAGE_LEN:
-        text = text[:MAX_MESSAGE_LEN]
     now = now_text()
     thread["messages"].append({
         "id": next_message_id(thread),
@@ -183,6 +183,28 @@ def peers_of_target(threads, target_type, target_id):
     return result
 
 
+# ---------- 防詐：發訊太快、對方被檢舉 ----------
+MAX_PER_MINUTE = 5      # 同一分鐘最多傳 5 則（防止洗版、騷擾）
+
+
+def too_fast(thread, sender, now_minute):
+    """同一個人在「同一分鐘」已經傳了 MAX_PER_MINUTE 則以上就回傳 True"""
+    count = 0
+    for msg in thread["messages"]:
+        if msg["sender"] == sender and msg["kind"] == "user" and msg["created_at"] == now_minute:
+            count = count + 1
+    return count >= MAX_PER_MINUTE
+
+
+def report_count(reports, nickname):
+    """這個人被「幾個不同的人」檢舉過（同一人重複檢舉只算一次）"""
+    reporters = []
+    for r in reports:
+        if r["reported"] == nickname and r["reporter"] not in reporters:
+            reporters.append(r["reporter"])
+    return len(reporters)
+
+
 # ---------- 檢舉與封鎖（最小版） ----------
 
 def create_report(reports, thread, reporter, reason, note):
@@ -197,7 +219,7 @@ def create_report(reports, thread, reporter, reason, note):
         "reporter": reporter,
         "reported": other_person(thread, reporter),
         "reason": reason,
-        "note": note.strip()[:200],
+        "note": safe_text.clean_input(note, 200),
         "status": "待處理",
         "created_at": now_text(),
     }

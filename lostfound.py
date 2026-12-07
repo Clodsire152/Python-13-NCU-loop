@@ -1,9 +1,9 @@
 # lostfound.py —— 失物招領邏輯（M1）：建立刊登、搜尋、配對計分、標記已尋回
 #
-# 【配對評分表】（依助教建議寫清楚，評審問「分數怎麼算」時可以直接指這裡）
+# 【配對評分表】（依評審回饋的建議寫清楚，評審問「分數怎麼算」時可以直接指這裡）
 #   前提：一筆是「遺失」、一筆是「拾獲」，且兩筆都還是「尋找中」，否則不配對
 #   類別相同         +3
-#   地點相同         +2
+#   地點相同         +2（文字不同但在地圖上同一區，例如「總圖三樓」和「圖書館」，也算）
 #   日期相差 ≤1 天   +2；相差 2–3 天 +1；相差超過 7 天直接不配對
 #   關鍵字重疊       每個 +1，最多 +3
 #   門檻：總分 ≥ 4 才列為候選
@@ -15,6 +15,8 @@
 
 from datetime import datetime
 
+import campus_map
+import safe_text
 from storage import now_text
 
 CATEGORIES = ["證件卡片", "3C電子", "雨傘水壺", "衣物配件", "鑰匙", "書籍文具", "其他"]
@@ -38,18 +40,19 @@ def create_item(kind, name, category, location, date, description, keywords, own
     if kind != "拾獲":
         verify_questions = []
         verify_answers = []
+    # 使用者輸入的文字一律先清理（見 safe_text.py：防止被當成 HTML 或可點的連結）
     return {
         "id": 0,
         "kind": kind,
-        "name": name.strip(),
+        "name": safe_text.clean_input(name, 40),
         "category": category,
-        "location": location.strip(),
+        "location": safe_text.clean_input(location, 40),
         "date": date,
-        "description": description.strip(),
-        "keywords": keywords,
+        "description": safe_text.clean_input(description, 300),
+        "keywords": safe_text.clean_list(keywords),
         "owner": owner,
-        "verify_questions": verify_questions,
-        "verify_answers": verify_answers,
+        "verify_questions": safe_text.clean_list(verify_questions, 60),
+        "verify_answers": safe_text.clean_list(verify_answers, 60),
         "status": "尋找中",
         "created_at": now_text(),
     }
@@ -105,6 +108,12 @@ def mark_returned(item, thread, nickname):
     return True
 
 
+def same_zone(location_a, location_b):
+    """兩個地點文字對應到地圖上的同一個區域就回傳 True"""
+    zone_a = campus_map.location_to_zone(location_a)
+    return zone_a != "" and zone_a == campus_map.location_to_zone(location_b)
+
+
 def day_gap(date_a, date_b):
     """計算兩個 'YYYY-MM-DD' 相差幾天；格式錯誤回傳 999"""
     try:
@@ -127,6 +136,9 @@ def score_pair(item_a, item_b):
     if item_a["location"] != "" and item_a["location"] == item_b["location"]:
         score = score + SCORE_LOCATION
         detail.append("地點相同 +" + str(SCORE_LOCATION))
+    elif same_zone(item_a["location"], item_b["location"]):
+        score = score + SCORE_LOCATION
+        detail.append("地點在同一區 +" + str(SCORE_LOCATION))
 
     gap = day_gap(item_a["date"], item_b["date"])
     if gap <= 1:
@@ -156,8 +168,9 @@ def get_score(match):
     return match["score"]
 
 
-def find_matches(item, items, limit=3):
-    """找出與 item 相反種類、都在尋找中、分數 ≥ 門檻的候選，由高到低最多 limit 筆"""
+def find_matches(item, items, limit=3, threshold=MATCH_THRESHOLD):
+    """找出與 item 相反種類、都在尋找中、分數 ≥ threshold 的候選，由高到低最多 limit 筆
+    （threshold 預設是門檻 4；AI 語意判斷時會放寬成 0，先把「可能的」都找出來再讓 AI 讀描述）"""
     if item["status"] != "尋找中":
         return []
     candidates = []
@@ -173,7 +186,7 @@ def find_matches(item, items, limit=3):
         result = score_pair(item, other)
         if result["gap"] > MAX_DAY_GAP:
             continue
-        if result["score"] >= MATCH_THRESHOLD:
+        if result["score"] >= threshold:
             candidates.append({"item": other, "score": result["score"], "detail": result["detail"]})
     candidates = sorted(candidates, key=get_score, reverse=True)
     return candidates[:limit]

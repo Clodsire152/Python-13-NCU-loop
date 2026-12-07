@@ -1,11 +1,11 @@
 # 程式與 spec.md 的差異（請同步更新 spec 第 4、5、7、8、10 章）
 
 spec 第 10 章規定「函式名稱、參數、回傳值不得私自更動，要改先改文件並通知全組」。
-這一版依助教回饋做了下面這些改動，**請組長確認後把 spec 一起改掉**。
+這一版依回饋做了下面這些改動（第 1 節多數來自「僅供參考」的評審回饋，助教本人的意見見 spec.md 附錄 A），**請組長確認後把 spec 一起改掉**。
 
-## 1. 依助教回饋做的改動
+## 1. 依回饋做的改動
 
-| 助教意見 | 程式裡的改法 | 檔案 |
+| 回饋意見 | 程式裡的改法 | 檔案 |
 |---|---|---|
 | 範圍過大 | P0 只做 M1、CH、M2、AI-1～AI-7 的規則版；M3 精簡版；**M4 討論區與照片不做** | 全部 |
 | AI 份量不足、配對只靠規則 | 新增 `rerank_matches`：AI 在規則候選中重新排序＋寫理由，id 不在候選中就整份作廢 | ai_helper.py |
@@ -31,9 +31,9 @@ spec 第 10 章規定「函式名稱、參數、回傳值不得私自更動，�
 | 新增 | — | `ai_helper.is_ai_enabled()`、`ask_json()` |
 | 新增 | — | `chat.create_report`、`chat.block_user`、`chat.is_blocked`、`chat.other_person` |
 | `make_match_reason` | 有 | 保留；畫面實際用 `rerank_matches`（裡面已含理由） |
-| 討論區 `forum.py` | P1 | **這版不做**（依助教建議砍範圍） |
+| 討論區 `forum.py` | P1 | **這版不做**（縮小範圍） |
 
-## 3. spec 其他要修的地方（助教指出）
+## 3. spec 其他要修的地方（評審回饋指出；v4 已重寫 spec.md 處理）
 
 - 章節交叉引用全文重新檢查（第 14、15 章、13.1 自查表、10.9 等不存在）。
 - 第 2 章補上「問題與觀察」：訪談 5 位同學的原話，以及「群組貼文／校內既有失物招領／其他校園 App／本專案」比較表。
@@ -61,3 +61,20 @@ spec 第 10 章規定「函式名稱、參數、回傳值不得私自更動，�
 | 松果帳本 | 購買記成負數；`total_pinecones`＝目前持有，`earned_pinecones`＝累計賺到（排行榜、徽章用） |
 | 防灌分 | 刊登不給松果；大額獎勵由被幫助者確認；每個任務限領一次；探索、簽到加成有上限 |
 | 智慧財產 | 中大系列為原創設計，不使用官方校徽 |
+
+## 6. v4（2026-12-07）：AI 實測、資安、文件整理
+
+> 本次起 spec.md 已整份重寫（v2），函式清單以 spec.md 第 12 章為準。
+
+| 項目 | 內容 |
+|---|---|
+| AI 來源 | GitHub Models 已於 2026-07-30 停止服務 → 改為 `AI_PROVIDER=azure`（Azure OpenAI v1 API）；備案 `openai_compatible` |
+| AI 可見性 | `call_llm` 記錄失敗原因到 `LAST_STATUS`；側邊欄顯示原因與「AI 連線測試」；新增 `check_ai.py` |
+| AI 配對 | 新增 `smart_matches`：規則放寬門檻 → AI 判斷高／中／低，可找回規則漏掉的；`find_matches` 新增 `threshold` 參數；同一區地點也算地點相同 |
+| 評測 | 新增 `ai_eval.py`（自編 17 題）→ `docs/ai-eval-result.md`；規則版實測 9/17 |
+| 資安 | 新增 `safe_text.py`；create_* 與 send_message 存檔前清理；顯示時跳脫；暱稱限定字元；AI 輸出也清理 |
+| 防灌分 | `add_pinecones` 新增 `giver`；`help_reward_problem`（新帳號 24 小時、同一對每週一次、每天 3 次） |
+| 私訊防詐 | 防詐關鍵字擴充；`too_fast`（每分鐘 5 則）；`report_count`；新帳號與被檢舉警示 |
+| 倉庫 | `.gitignore` 加入 `.ven/` 等；`tools/pin_requirements.py` |
+| 文件 | `docs/why-ai.md`、`docs/demo-script.md`、`docs/interview-guide.md`；spec.md 重寫 |
+| 示範資料 | 新增拾獲「小盒子（耳塞）」，與小宇的「白色無線耳機」構成「規則沒找到、AI 找到」的 Demo 案例 |

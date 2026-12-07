@@ -1,6 +1,7 @@
 # tasks.py —— 任務互助邏輯（M2）：發布、瀏覽、接單、完成、取消
 # 酬勞 reward 只是雙方自行約定的文字說明，平台不經手任何金錢
 
+import safe_text
 from storage import now_text
 
 TASK_TYPES = ["代拿代購", "代跑腿", "揪人", "日常求助"]
@@ -14,14 +15,14 @@ def create_task(task_type, title, description, location, deadline, reward, slots
     return {
         "id": 0,
         "type": task_type,
-        "title": title.strip(),
-        "description": description.strip(),
-        "location": location.strip(),
+        "title": safe_text.clean_input(title, 40),
+        "description": safe_text.clean_input(description, 300),
+        "location": safe_text.clean_input(location, 40),
         "deadline": deadline,
-        "reward": reward.strip(),
+        "reward": safe_text.clean_input(reward, 60),
         "slots": slots,
         "helpers": [],
-        "keywords": keywords,
+        "keywords": safe_text.clean_list(keywords),
         "owner": owner,
         "status": "招募中",
         "created_at": now_text(),

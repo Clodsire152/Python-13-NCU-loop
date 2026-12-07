@@ -61,7 +61,7 @@ def main():
          "status": "尋找中", "created_at": day(-3) + " 12:00"},
         {"id": 4, "kind": "遺失", "name": "白色無線耳機", "category": "3C電子", "location": "學生活動中心",
          "date": day(-2), "description": "白色充電盒，盒子上有一點刮痕。",
-         "keywords": ["白色", "無線耳機", "耳機"], "owner": "小安",
+         "keywords": ["白色", "無線耳機", "耳機"], "owner": "小宇",
          "verify_questions": [], "verify_answers": [], "status": "尋找中", "created_at": day(-2) + " 21:00"},
         {"id": 5, "kind": "拾獲", "name": "學生證", "category": "證件卡片", "location": "餐廳",
          "date": day(0), "description": "在餐廳桌上撿到，已拍照記錄，建議失主到總務處認領。",
@@ -78,6 +78,11 @@ def main():
         {"id": 8, "kind": "遺失", "name": "銀色鑰匙圈", "category": "鑰匙", "location": "宵夜街",
          "date": day(-4), "description": "三把鑰匙＋一個小熊吊飾。", "keywords": ["銀色", "鑰匙圈", "鑰匙"], "owner": "小凱",
          "verify_questions": [], "verify_answers": [], "status": "已尋回", "created_at": day(-4) + " 23:10"},
+        # Demo 用：用詞和失主完全不同（「小盒子」「耳塞」），規則分數 3 分不到門檻，AI 讀描述能找到
+        {"id": 9, "kind": "拾獲", "name": "小盒子", "category": "其他", "location": "大禮堂門口",
+         "date": day(0), "description": "米白色小盒子，裡面有兩顆耳塞，盒子上有刮痕。", "keywords": ["盒子", "米白"],
+         "owner": "小美", "verify_questions": ["盒子是什麼牌子？", "刮痕在哪一面？"], "verify_answers": ["（示範）", "（示範）"],
+         "status": "尋找中", "created_at": hours(-1)},
     ]
     save_data(LOSTFOUND_PATH, items)
 

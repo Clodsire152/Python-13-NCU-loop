@@ -20,6 +20,7 @@ import tasks as tasks_mod
 import events as events_mod
 import chat
 import ai_helper
+import safe_text
 import campus_map
 import squirrel
 import map_component
@@ -135,10 +136,16 @@ def ensure_profile(nickname):
     return profile
 
 
-def give_pinecones(nickname, amount, reason, ref):
+def give_pinecones(nickname, amount, reason, ref, giver=""):
     """發松果（同一個 ref 只發一次），發成功就通知"""
     ledger = load_data(PINECONES_PATH)
-    if squirrel.add_pinecones(ledger, nickname, amount, reason, ref):
+    if reason in squirrel.HELP_REASONS:
+        # 幫助類松果要過防灌分檢查（分身帳號、同一對帳號重複感謝、每日上限）
+        problem = squirrel.help_reward_problem(ledger, load_data(USERS_PATH), giver, nickname, datetime.now())
+        if problem != "":
+            notify("🌰 這次沒有發松果：" + problem)
+            return False
+    if squirrel.add_pinecones(ledger, nickname, amount, reason, ref, giver):
         save_data(PINECONES_PATH, ledger)
         # 每週任務「伸出援手」「失物英雄」的進度記在「被感謝的人」身上
         if reason == "完成任務":
@@ -221,7 +228,7 @@ def render_auth_sidebar():
         total = squirrel.total_pinecones(load_data(PINECONES_PATH), me())
         st.sidebar.html('<div style="display:flex;align-items:center;gap:10px;background:#FFF5DA;border:1.5px solid #E9D29A;'
                         'border-radius:14px;padding:6px 10px">' + avatar_html(profile, 54)
-                        + '<div><b style="font-size:16px">' + me() + '</b><br><span style="font-size:14px">🌰 '
+                        + '<div><b style="font-size:16px">' + safe_text.esc(me()) + '</b><br><span style="font-size:14px">🌰 '
                         + str(total) + ' 松果　📍' + campus_map.zone_name(profile.get("zone", "gate")) + '</span></div></div>')
         quests.ensure_progress(profile, today_text())
         claim = quests.claimable_count(profile, today_text())
@@ -264,11 +271,31 @@ def render_auth_sidebar():
                     st.error(result["message"])
 
     st.sidebar.divider()
-    if ai_helper.is_ai_enabled():
-        st.sidebar.caption("🤖 AI 模式：開啟（失敗時自動退回規則版）")
-    else:
-        st.sidebar.caption("📏 AI 模式：關閉（目前全部使用規則版）")
+    render_ai_status()
     st.sidebar.caption("⚠️ 示範資料，全部為虛構")
+
+
+def render_ai_status():
+    """側邊欄的 AI 狀態：開關、最近一次呼叫是否成功（失敗會寫原因），以及連線測試按鈕"""
+    status = ai_helper.LAST_STATUS
+    if not ai_helper.is_ai_enabled():
+        st.sidebar.caption("📏 AI 模式：關閉（目前全部使用規則版）")
+    elif status["ok"] is False:
+        # 失敗時「看得到」原因，不會默默退回規則版而沒人發現
+        st.sidebar.error("🤖 AI 最近一次失敗（" + status["time"] + "）：" + status["message"] + "　→ 目前改用規則版")
+    elif status["ok"] is True:
+        st.sidebar.caption("🤖 AI 模式：開啟・最近一次成功（" + status["time"] + "）")
+    else:
+        st.sidebar.caption("🤖 AI 模式：開啟（還沒呼叫過）")
+    with st.sidebar.expander("🔧 AI 連線測試"):
+        if st.button("測試 AI 連線", key="ai_test_btn"):
+            result = ai_helper.test_connection()
+            if result["ok"]:
+                st.success("✅ 連線成功：" + result["message"] + "　回覆：" + result["reply"])
+            else:
+                st.error("❌ " + result["message"])
+            for key in result["config"]:
+                st.caption(key + " = " + str(result["config"][key]))
 
 
 # ======================================================================
@@ -344,7 +371,7 @@ def render_home_page():
                 where = "📍" + f["place"]
                 if zone != "":
                     where = "📍" + campus_map.zone_name(zone)
-                st.markdown(f["icon"] + " " + f["text"] + "　<span style='color:#8A7A60;font-size:13px'>" + where
+                st.markdown(f["icon"] + " " + safe_text.esc(f["text"]) + "　<span style='color:#8A7A60;font-size:13px'>" + safe_text.esc(where)
                             + "・" + f["created_at"][5:] + "</span>", unsafe_allow_html=True)
         if st.button("🗺️ 到松鼠地圖上看看", type="primary", use_container_width=True):
             go_to_page(PAGE_MAP)
@@ -381,7 +408,7 @@ def render_home_page():
         for p in profiles:
             if p.get("visible", True) and squirrel.is_online(p, now):
                 online_html = (online_html + '<div style="text-align:center;width:72px">' + avatar_html(p, 56)
-                               + '<div style="font-size:12px">' + p["nickname"] + '</div><div style="font-size:11px;color:#8A7A60">'
+                               + '<div style="font-size:12px">' + safe_text.esc(p["nickname"]) + '</div><div style="font-size:11px;color:#8A7A60">'
                                + campus_map.zone_name(p.get("zone", "gate")) + '</div></div>')
         if online_html == "":
             st.caption("現在沒有其他松鼠在線上。")
@@ -478,12 +505,12 @@ def render_zone_panel(zone_id):
     if len(here) > 0:
         html = ""
         for p in here[:6]:
-            html = html + '<span title="' + p["nickname"] + '">' + avatar_html(p, 36) + '</span>'
+            html = html + '<span title="' + safe_text.esc(p["nickname"]) + '">' + avatar_html(p, 36) + '</span>'
         names = []
         for p in here:
             names.append(p["nickname"])
         st.html('<div style="display:flex;align-items:center;gap:2px">' + html
-                + '<span style="margin-left:8px;color:#6B5B40">' + "、".join(names) + ' 也在這裡</span></div>')
+                + '<span style="margin-left:8px;color:#6B5B40">' + safe_text.esc("、".join(names)) + ' 也在這裡</span></div>')
 
     tab1, tab2, tab3 = st.tabs(["🔎 失物 " + str(len(zone_items)), "🤝 任務 " + str(len(zone_tasks)),
                                 "🎪 活動 " + str(len(zone_events))])
@@ -711,7 +738,7 @@ def checkin_dialog():
     profiles, profile = load_my_profile()
     streak = quests.next_streak(profile, today_text())
     st.html('<div style="text-align:center">' + avatar_html(profile, 120) + '</div>')
-    st.markdown("<div style='text-align:center;font-size:18px'>早安，<b>" + me() + "</b>！今天是連續第 <b>"
+    st.markdown("<div style='text-align:center;font-size:18px'>早安，<b>" + safe_text.esc(me()) + "</b>！今天是連續第 <b>"
                 + str(streak) + "</b> 天</div>", unsafe_allow_html=True)
     st.html(checkin_strip(profile))
     remaining = quests.remaining_treasures(profile, today_text())
@@ -1068,7 +1095,7 @@ def render_me_page():
                 new_outfit[slot] = ids[options.index(choice)]
             st.html('<div style="text-align:center;background:radial-gradient(circle,#FFF5DA 0%,#F2E8D2 70%);'
                     'border-radius:20px;padding:10px">' + squirrel_img(fur, new_outfit, 190)
-                    + '<div style="font-weight:700;font-size:18px">' + user + '</div></div>')
+                    + '<div style="font-weight:700;font-size:18px">' + safe_text.esc(user) + '</div></div>')
             st.caption("衣服不夠？到「🛍️ 松果商店」用松果兌換。")
             visible = st.toggle("在地圖上顯示我的松鼠（關掉＝隱身）", value=profile.get("visible", True), key="me_visible")
             on_board = st.toggle("出現在松果排行榜", value=profile.get("on_board", True), key="me_board")
@@ -1126,7 +1153,7 @@ def render_me_page():
                     + ';border:1px solid #E7DAB8;border-radius:12px;padding:2px 12px">'
                     '<span style="width:28px;font-size:18px">' + medal + '</span>'
                     + avatar_html(r["profile"], 40)
-                    + '<span style="flex:1;font-weight:600">' + r["nickname"] + '</span><span>🌰 ' + str(r["total"]) + '</span></div>')
+                    + '<span style="flex:1;font-weight:600">' + safe_text.esc(r["nickname"]) + '</span><span>🌰 ' + str(r["total"]) + '</span></div>')
             rank = rank + 1
         st.html(html + '</div>')
 
@@ -1148,31 +1175,40 @@ def render_me_page():
 # 🔎 失物招領（主線）
 # ======================================================================
 
+def match_signature(items):
+    """所有刊登的 id＋狀態，用來判斷資料有沒有變（變了才重新問 AI）"""
+    parts = []
+    for it in items:
+        parts.append(str(it["id"]) + it["status"])
+    return ",".join(parts)
+
+
 def render_matches(item, items, prefix):
-    """顯示某筆刊登的配對結果（規則候選 → AI 重新排序與理由）"""
-    candidates = lostfound.find_matches(item, items, 5)
-    if len(candidates) == 0:
-        st.caption("目前沒有分數達門檻（≥4）的配對，之後有人刊登會再出現。")
-        return
-    # 同一組候選只問一次 AI，避免每次重跑畫面都重新呼叫
+    """顯示某筆刊登的配對結果（規則評分 → AI 讀描述判斷是否同一件，見 ai_helper.smart_matches）"""
+    # 同一份資料只問一次 AI，避免每次重跑畫面都重新呼叫（省額度、也比較快）
     cache_key = "match_" + str(item["id"])
-    ids = []
-    for c in candidates:
-        ids.append(c["item"]["id"])
+    signature = match_signature(items)
     cached = st.session_state.get(cache_key)
-    if cached is None or cached["ids"] != ids:
-        cached = {"ids": ids, "result": ai_helper.rerank_matches(item, candidates)}
+    if cached is None or cached["sig"] != signature:
+        cached = {"sig": signature, "result": ai_helper.smart_matches(item, items)}
         st.session_state[cache_key] = cached
     result = cached["result"]
+    if len(result["data"]) == 0:
+        st.caption("目前沒有找到可能的配對，之後有人刊登會再出現。")
+        return
     source_badge(result["source"])
     rank = 1
-    for m in result["data"][:3]:
+    for m in result["data"]:
         other = m["item"]
         with st.container(border=True):
-            st.markdown("**#" + str(rank) + "　" + other["kind"] + "：" + other["name"] + "**　（規則分數 "
-                        + str(m["score"]) + "）")
-            st.write("💡 " + m["reason"])
-            st.caption("計分明細：" + "；".join(m.get("detail", [])))
+            title = "**#" + str(rank) + "　" + other["kind"] + "：" + safe_text.md(other["name"]) + "**"
+            if m.get("ai_level") in ("高", "中", "低"):
+                title = title + "　🤖 AI 判斷：**" + m["ai_level"] + "**度可能"
+            st.markdown(title)
+            if not m.get("rule_found", True):
+                st.success("✨ 這筆是**規則沒找到、AI 讀描述後找到的**（用詞不同，關鍵字對不上）")
+            st.write("💡 " + safe_text.md(m["reason"]))
+            st.caption("規則分數 " + str(m["score"]) + "（門檻 4）｜計分明細：" + "；".join(m.get("detail", [])))
             if other["owner"] != me():
                 if st.button("💬 聯絡 " + other["owner"], key=prefix + "_match_contact_" + str(item["id"]) + "_" + str(other["id"])):
                     if other["kind"] == "拾獲":
@@ -1190,12 +1226,12 @@ def render_item_card(item, items, prefix):
         icon = "🟢 拾獲"
         if item["kind"] == "遺失":
             icon = "🔴 遺失"
-        st.markdown("#### " + icon + "｜" + item["name"])
-        st.caption(item["category"] + "　📍" + item["location"] + "　📅" + item["date"]
+        st.markdown("#### " + icon + "｜" + safe_text.md(item["name"]))
+        st.caption(item["category"] + "　📍" + safe_text.md(item["location"]) + "　📅" + item["date"]
                    + "　👤" + item["owner"] + "　狀態：" + item["status"])
-        st.write(item["description"])
+        st.markdown(safe_text.md(item["description"]))
         if len(item["keywords"]) > 0:
-            st.caption("🏷️ " + "、".join(item["keywords"]))
+            st.caption("🏷️ " + safe_text.md("、".join(item["keywords"])))
         if item["category"] == "證件卡片":
             st.info("🪪 證件類冒領風險較高，建議同時交給校內既有的失物招領管道（如總務處或警衛室，以學校公告為準）。")
 
@@ -1225,7 +1261,7 @@ def render_item_card(item, items, prefix):
                         save_data(LOSTFOUND_PATH, all_items)
                         notify("🎉 已標記為已尋回！")
                         if helper != "":
-                            give_pinecones(helper, squirrel.REWARD_RETURN_ITEM, "物歸原主", "return:item:" + str(item["id"]))
+                            give_pinecones(helper, squirrel.REWARD_RETURN_ITEM, "物歸原主", "return:item:" + str(item["id"]), user)
                         st.rerun()
             if st.session_state.get("open_match_" + key, False):
                 render_matches(item, items, prefix)
@@ -1456,12 +1492,12 @@ def render_task_card(task, prefix):
     """顯示一筆任務卡片與動作"""
     user = me()
     with st.container(border=True):
-        st.markdown("#### [" + task["type"] + "] " + task["title"])
-        st.caption("📍" + task["location"] + "　⏰ 截止 " + task["deadline"] + "　👤" + task["owner"]
+        st.markdown("#### ［" + task["type"] + "］ " + safe_text.md(task["title"]))
+        st.caption("📍" + safe_text.md(task["location"]) + "　⏰ 截止 " + task["deadline"] + "　👤" + task["owner"]
                    + "　狀態：" + task["status"] + "　名額 " + str(len(task["helpers"])) + "/" + str(task["slots"]))
-        st.write(task["description"])
+        st.markdown(safe_text.md(task["description"]))
         if task["reward"] != "":
-            st.caption("🎁 酬勞：" + task["reward"] + "（雙方自行約定，平台不經手金流）")
+            st.caption("🎁 酬勞：" + safe_text.md(task["reward"]) + "（雙方自行約定，平台不經手金流）")
         key = prefix + "_" + str(task["id"])
         if task["owner"] == user:
             if len(task["helpers"]) > 0:
@@ -1505,7 +1541,7 @@ def update_task(task_id, action):
         if action == "complete":
             # 由發布者按「完成」，每位接單者各得松果（不能自己發給自己）
             for helper in target["helpers"]:
-                give_pinecones(helper, squirrel.REWARD_HELP_TASK, "完成任務", "task:" + str(task_id) + ":" + helper)
+                give_pinecones(helper, squirrel.REWARD_HELP_TASK, "完成任務", "task:" + str(task_id) + ":" + helper, me())
         st.rerun()
     else:
         st.error("無法變更這個任務的狀態。")
@@ -1552,11 +1588,11 @@ def render_event_card(event, key_prefix):
     """顯示一筆活動"""
     user = me()
     with st.container(border=True):
-        st.markdown("#### " + event["title"])
-        st.caption("[" + event["category"] + "] " + event["org"] + "　📍" + event["place"]
+        st.markdown("#### " + safe_text.md(event["title"]))
+        st.caption("［" + event["category"] + "］ " + safe_text.md(event["org"]) + "　📍" + safe_text.md(event["place"])
                    + "　🕒 " + event["start"] + " ～ " + event["end"][11:])
-        st.write(event["description"])
-        st.caption("🏷️ " + "、".join(event["tags"]) + "　❤️ " + str(len(event["interested"])) + " 人有興趣")
+        st.markdown(safe_text.md(event["description"]))
+        st.caption("🏷️ " + safe_text.md("、".join(event["tags"])) + "　❤️ " + str(len(event["interested"])) + " 人有興趣")
         col1, col2 = st.columns(2)
         with col1:
             if user != "":
@@ -1699,14 +1735,14 @@ def chat_box(thread_id, user):
     with st.container(height=380):
         for msg in thread["messages"]:
             if msg["kind"] == "system":
-                st.info("📢 " + msg["text"] + "　(" + msg["created_at"][11:] + ")")
+                st.info("📢 " + safe_text.md(msg["text"]) + "　(" + msg["created_at"][11:] + ")")
             elif msg["sender"] == user:
                 with st.chat_message("user"):
-                    st.write(msg["text"])
+                    st.markdown(safe_text.md(msg["text"]))
                     st.caption("我 · " + msg["created_at"][11:])
             else:
                 with st.chat_message("assistant", avatar="🧑"):
-                    st.write(msg["text"])
+                    st.markdown(safe_text.md(msg["text"]))
                     st.caption(msg["sender"] + " · " + msg["created_at"][11:])
     st.caption("🔄 準即時：約每 3 秒自動更新")
 
@@ -1720,6 +1756,9 @@ def do_send(thread_id, text):
         return
     if chat.is_blocked(blocks, user, chat.other_person(thread, user)):
         st.session_state["chat_error"] = "此對話已封鎖，無法傳送訊息。"
+        return
+    if chat.too_fast(thread, user, now_text()):
+        st.session_state["chat_error"] = "訊息傳得太快了，請稍等一分鐘再傳（每分鐘最多 " + str(chat.MAX_PER_MINUTE) + " 則）。"
         return
     before = len(thread["messages"])
     thread = chat.send_message(thread, user, text, "user")
@@ -1770,6 +1809,14 @@ def render_chat_actions(thread_id):
     blocks = load_data(BLOCKS_PATH)
     blocked = chat.is_blocked(blocks, user, other)
 
+    # ---- 防詐：讓使用者知道「對方是誰」 ----
+    age_hours = squirrel.account_age_hours(load_data(USERS_PATH), other, datetime.now())
+    reported = chat.report_count(load_data(REPORTS_PATH), other)
+    if reported >= 2:
+        st.error("⚠️ " + other + " 近期被 " + str(reported) + " 位同學檢舉，請特別小心，必要時直接封鎖。")
+    if age_hours < 72:
+        st.warning("🆕 " + other + " 是 3 天內新註冊的帳號。請不要先付錢、不要提供驗證碼，面交約在人多的地方。")
+
     if st.session_state.get("chat_error"):
         st.error(st.session_state["chat_error"])
         st.session_state["chat_error"] = ""
@@ -1778,7 +1825,7 @@ def render_chat_actions(thread_id):
     pending = st.session_state.get("pending_msg")
     if pending is not None and pending["thread_id"] == thread_id:
         with st.container(border=True):
-            st.warning("你準備送出的訊息：「" + pending["text"] + "」")
+            st.warning("你準備送出的訊息：「" + safe_text.md(pending["text"]) + "」")
             if len(pending["sensitive"]) > 0:
                 types = []
                 for s in pending["sensitive"]:
@@ -1868,7 +1915,7 @@ def render_chat_actions(thread_id):
             if item is not None and lostfound.mark_returned(item, fresh, user):
                 save_data(LOSTFOUND_PATH, all_items)
                 save_thread(chat.confirm_received(fresh, user))
-                give_pinecones(thread["owner"], squirrel.REWARD_RETURN_ITEM, "物歸原主", "return:item:" + str(item["id"]))
+                give_pinecones(thread["owner"], squirrel.REWARD_RETURN_ITEM, "物歸原主", "return:item:" + str(item["id"]), user)
                 st.rerun()
 
     # ---- 面交／交接（AI-4 建議地點與時段）----

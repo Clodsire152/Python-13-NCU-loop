@@ -134,14 +134,57 @@ def is_online(profile, now):
 # 松果
 # ======================================================================
 
-def add_pinecones(ledger, nickname, amount, reason, ref):
-    """記一筆松果；同一個 ref 只會發一次（避免重複按按鈕灌分）。回傳 True 代表有發出"""
+def add_pinecones(ledger, nickname, amount, reason, ref, giver=""):
+    """記一筆松果；同一個 ref 只會發一次（避免重複按按鈕灌分）。回傳 True 代表有發出
+    giver 是「誰確認發出的」（幫助類松果才有），用來做防灌分檢查"""
     for row in ledger:
         if row["ref"] == ref:
             return False
     ledger.append({"nickname": nickname, "amount": amount, "reason": reason, "ref": ref,
-                   "created_at": now_text()})
+                   "giver": giver, "created_at": now_text()})
     return True
+
+
+# ---------------- 防灌分（分身帳號互相刷松果） ----------------
+HELP_REASONS = ["物歸原主", "完成任務"]
+NEW_ACCOUNT_HOURS = 24      # 註冊未滿 24 小時的帳號，不能發也不能收「幫助類」松果
+PAIR_LIMIT_DAYS = 7         # 同一個人感謝同一個人，7 天內只算一次
+DAILY_HELP_LIMIT = 3        # 一個人每天最多收 3 次幫助類松果
+
+
+def account_age_hours(users, nickname, now):
+    """帳號註冊了幾小時（找不到回傳 0）"""
+    for u in users:
+        if u["nickname"] == nickname:
+            try:
+                created = datetime.strptime(u["created_at"], "%Y-%m-%d %H:%M")
+            except (ValueError, KeyError):
+                return 0
+            return (now - created).total_seconds() / 3600
+    return 0
+
+
+def help_reward_problem(ledger, users, giver, receiver, now):
+    """檢查這次「幫助類」松果能不能發；可以回傳空字串，不行回傳原因（中文）"""
+    if giver == receiver:
+        return "不能發松果給自己"
+    if account_age_hours(users, giver, now) < NEW_ACCOUNT_HOURS:
+        return "你的帳號註冊未滿 24 小時，暫時不能發感謝松果（防止分身帳號刷分）"
+    if account_age_hours(users, receiver, now) < NEW_ACCOUNT_HOURS:
+        return receiver + " 的帳號註冊未滿 24 小時，暫時不能收感謝松果（防止分身帳號刷分）"
+    today = now.strftime("%Y-%m-%d")
+    week_ago = (now - timedelta(days=PAIR_LIMIT_DAYS)).strftime("%Y-%m-%d %H:%M")
+    received_today = 0
+    for row in ledger:
+        if row["reason"] not in HELP_REASONS or row["nickname"] != receiver:
+            continue
+        if row["created_at"].startswith(today):
+            received_today = received_today + 1
+        if row.get("giver") == giver and row["created_at"] >= week_ago:
+            return "你這週已經送過 " + receiver + " 感謝松果了（同一對帳號每週一次）"
+    if received_today >= DAILY_HELP_LIMIT:
+        return receiver + " 今天收到的感謝松果已經達到上限（每天 " + str(DAILY_HELP_LIMIT) + " 次）"
+    return ""
 
 
 def total_pinecones(ledger, nickname):

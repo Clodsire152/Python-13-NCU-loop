@@ -18,6 +18,7 @@ import tasks
 import events
 import chat
 import ai_helper
+import safe_text
 import campus_map
 import squirrel
 import quests
@@ -274,28 +275,116 @@ def test_quick_replies_length():
         assert len(reply) <= 20
 
 
+def fake_ai(reply):
+    """讓 ai_helper 以為 AI 已開啟，並固定回傳 reply（測試用）"""
+    ai_helper._CACHE.clear()
+    ai_helper.is_ai_enabled = lambda: True
+    ai_helper.call_llm = lambda s, u: reply
+
+
+def real_ai():
+    """測試結束後恢復原本的函式"""
+    ai_helper._CACHE.clear()
+    ai_helper.is_ai_enabled = ORIGINAL_ENABLED
+    ai_helper.call_llm = ORIGINAL_CALL
+
+
+ORIGINAL_ENABLED = ai_helper.is_ai_enabled
+ORIGINAL_CALL = ai_helper.call_llm
+
+
 def test_ai_mock_validation():
     # 用假的 AI 回覆測試「輸出驗證」：捏造 id、白名單外地點、想放行禁止內容，都要退回或擋下
     items = sample_items()
     cands = lostfound.find_matches(items[0], items, 5)
-    original = ai_helper.call_llm
-
-    ai_helper.call_llm = lambda s, u: '{"ranking": [{"id": 2, "reason": "都是黑色水壺"}]}'
+    fake_ai('{"ranking": [{"id": 2, "reason": "都是黑色水壺"}]}')
     assert ai_helper.rerank_matches(items[0], cands)["source"] == "AI"
-
-    ai_helper.call_llm = lambda s, u: '{"ranking": [{"id": 99, "reason": "捏造的"}]}'
+    fake_ai('{"ranking": [{"id": 99, "reason": "捏造的"}]}')
     assert ai_helper.rerank_matches(items[0], cands)["source"] == "規則"
-
-    ai_helper.call_llm = lambda s, u: '{"level": "通過", "reasons": []}'
+    fake_ai('{"level": "通過", "reasons": []}')
     assert ai_helper.check_task_rules("幫我代考", "")["data"]["level"] == "禁止"   # AI 不能放行
-
-    ai_helper.call_llm = lambda s, u: '{"spots": ["我家樓下"], "tip": "x"}'
+    fake_ai('{"spots": ["我家樓下"], "tip": "x"}')
     assert ai_helper.suggest_meetup("item", {"location": ""}, None)["source"] == "規則"
-
-    ai_helper.call_llm = lambda s, u: "這不是 JSON"
+    fake_ai("這不是 JSON")
     assert ai_helper.make_verify_questions({"category": "鑰匙"})["source"] == "規則"
+    real_ai()
 
-    ai_helper.call_llm = original
+
+def smart_match_items():
+    """語意配對測試資料：規則同分或規則漏掉的情況"""
+    found = lostfound.create_item("拾獲", "黑色水壺", "雨傘水壺", "圖書館", day(-1), "瓶身有一張貓咪貼紙",
+                                  ["黑色", "水壺", "貼紙"], "小晴", ["q", "q"], ["a", "a"])
+    found["id"] = 10
+    cat_bottle = lostfound.create_item("遺失", "黑色保溫瓶", "雨傘水壺", "總圖三樓", day(-1), "上面貼了一張貓的貼紙",
+                                       ["黑色", "保溫瓶"], "小宇", [], [])
+    cat_bottle["id"] = 11
+    plain = lostfound.create_item("遺失", "黑色水壺", "雨傘水壺", "圖書館", day(-1), "全新的，沒有任何貼紙",
+                                  ["黑色", "水壺"], "阿明", [], [])
+    plain["id"] = 12
+    return [found, cat_bottle, plain]
+
+
+def test_zone_location_scoring():
+    items = smart_match_items()
+    detail = lostfound.score_pair(items[0], items[1])["detail"]
+    assert "地點在同一區 +2" in detail                       # 「總圖三樓」和「圖書館」算同一區
+
+
+def test_smart_matches_rule_mode():
+    items = smart_match_items()
+    r = ai_helper.smart_matches(items[0], items)
+    assert r["source"] == "規則"
+    assert r["data"][0]["item"]["id"] == 12                   # 規則只看關鍵字，把「沒有貼紙」的排第一（錯的）
+
+
+def test_smart_matches_ai_mode():
+    items = smart_match_items()
+    fake_ai('{"results": [{"id": 11, "level": "高", "reason": "都是黑色瓶子而且都有貓咪貼紙"},'
+            ' {"id": 12, "level": "低", "reason": "對方說沒有貼紙"}]}')
+    r = ai_helper.smart_matches(items[0], items)
+    assert r["source"] == "AI"
+    assert r["data"][0]["item"]["id"] == 11 and r["data"][0]["ai_level"] == "高"
+    ids = []
+    for m in r["data"]:
+        ids.append(m["item"]["id"])
+    assert 12 in ids                                          # 規則找到的不會被 AI 藏起來，只是排後面
+    fake_ai('{"results": [{"id": 999, "level": "高", "reason": "捏造"}]}')
+    assert ai_helper.smart_matches(items[0], items)["source"] == "規則"
+    fake_ai('{"results": [{"id": 11, "level": "超級高", "reason": "x"}]}')
+    assert ai_helper.smart_matches(items[0], items)["source"] == "規則"
+    real_ai()
+
+
+def test_smart_matches_finds_rule_miss():
+    lost = lostfound.create_item("遺失", "藍牙耳機", "3C電子", "工程一館", day(-3), "白色充電盒，有一點刮痕",
+                                 ["白色", "藍牙耳機", "耳機"], "小安", [], [])
+    lost["id"] = 20
+    found = lostfound.create_item("拾獲", "小盒子", "其他", "工一門口", day(-1), "米白色小盒子，裡面有兩顆耳塞",
+                                  ["盒子", "米白"], "小凱", ["q", "q"], ["a", "a"])
+    found["id"] = 21
+    assert lostfound.find_matches(lost, [lost, found]) == []  # 規則分數不到門檻 → 漏掉
+    fake_ai('{"results": [{"id": 21, "level": "高", "reason": "白色充電盒和兩顆耳塞很像藍牙耳機"}]}')
+    r = ai_helper.smart_matches(lost, [lost, found])
+    assert r["data"][0]["item"]["id"] == 21 and not r["data"][0]["rule_found"]
+    real_ai()
+
+
+def test_ai_config_errors():
+    os.environ["USE_AI"] = "true"
+    os.environ["AI_API_KEY"] = "abcdefghijkl"
+    os.environ["AI_PROVIDER"] = "github"
+    os.environ["AI_ENDPOINT"] = "https://x.openai.azure.com"
+    os.environ["AI_MODEL"] = "m"
+    assert "停止服務" in ai_helper.test_connection()["message"]
+    os.environ["AI_PROVIDER"] = "azure"
+    url = ai_helper.build_request()[0]
+    assert url == "https://x.openai.azure.com/openai/v1/chat/completions"
+    os.environ["AI_ENDPOINT"] = ""
+    assert "AI_ENDPOINT" in ai_helper.build_request()[3]
+    for k in ["AI_API_KEY", "AI_PROVIDER", "AI_ENDPOINT", "AI_MODEL"]:
+        del os.environ[k]
+    os.environ["USE_AI"] = "false"
+    assert "401" in ai_helper.explain_http_error(401, "")
 
 
 # ---------------- 地圖與松鼠 ----------------
@@ -562,6 +651,79 @@ def test_wardrobe_catalog():
         ids.append(item["id"])
     assert len(wardrobe.ITEMS) >= 35
     assert 5 <= len(wardrobe.ncu_items()) <= 12                                 # 中大系列只占一小部分
+
+
+# ---------------- 資安 ----------------
+
+def test_safe_text_input_cleaning():
+    c = safe_text.clean_input('<img src=x onerror=alert(1)> [點我領獎](http://evil.example) www.evil.tw')
+    assert "<" not in c and ">" not in c and "[" not in c and "://" not in c and "www." not in c
+    assert "點我領獎" in c                                       # 文字內容保留，只是不能變成標籤或連結
+    assert safe_text.clean_input("a\x00b\x07c") == "abc"          # 控制字元拿掉
+    assert len(safe_text.clean_input("字" * 999, 40)) == 40
+
+
+def test_safe_text_display_escape():
+    assert safe_text.esc('<b>"x"</b>') == "&lt;b&gt;&quot;x&quot;&lt;/b&gt;"
+    assert safe_text.md("[a](b)") == "\\[a\\]\\(b\\)"
+    assert safe_text.md("中大水壺") == "中大水壺"
+
+
+def test_created_records_are_clean():
+    item = lostfound.create_item("遺失", "<b>水壺</b>", "雨傘水壺", "圖書館", day(0), "[點我](http://x.tw)", ["<a>"], "小宇", [], [])
+    assert "<" not in item["name"] and "://" not in item["description"] and "<" not in item["keywords"][0]
+    task = tasks.create_task("代拿代購", "[領獎](https://x)", "", "圖書館", day(1) + " 10:00", "", 1, [], "小安")
+    assert "://" not in task["title"] and "[" not in task["title"]
+    th = {"id": 1, "owner": "小晴", "peer": "小宇", "messages": [], "updated_at": ""}
+    th = chat.send_message(th, "小宇", "加我 https://line.me/xxx", "user")
+    assert "://" not in th["messages"][0]["text"]
+
+
+def test_nickname_rules():
+    assert not auth.register_user([], "<b>駭客</b>", "abc123")["ok"]
+    assert not auth.register_user([], "小 宇", "abc123")["ok"]
+    assert auth.register_user([], "NCU_小宇", "abc123")["ok"]
+
+
+def test_ai_output_cleaned():
+    fake_ai('{"kind": "遺失", "name": "[點我](http://evil.tw)", "category": "雨傘水壺"}')
+    r = ai_helper.parse_form_text("我掉了水壺", "item")
+    assert "://" not in r["data"]["name"] and "[" not in r["data"]["name"]
+    real_ai()
+
+
+def test_anti_farming():
+    now = datetime.now()
+    old = (now - timedelta(days=10)).strftime("%Y-%m-%d %H:%M")
+    new = (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+    users = [{"nickname": "本尊", "created_at": old}, {"nickname": "分身", "created_at": new},
+             {"nickname": "小晴", "created_at": old}, {"nickname": "小宇", "created_at": old}]
+    ledger = []
+    assert "24 小時" in squirrel.help_reward_problem(ledger, users, "分身", "本尊", now)   # 新帳號不能發
+    assert "自己" in squirrel.help_reward_problem(ledger, users, "小宇", "小宇", now)
+    assert squirrel.help_reward_problem(ledger, users, "小宇", "小晴", now) == ""
+    squirrel.add_pinecones(ledger, "小晴", 20, "物歸原主", "r1", "小宇")
+    assert "這週" in squirrel.help_reward_problem(ledger, users, "小宇", "小晴", now)       # 同一對每週一次
+    squirrel.add_pinecones(ledger, "小晴", 10, "完成任務", "r2", "本尊")
+    squirrel.add_pinecones(ledger, "小晴", 10, "完成任務", "r3", "某甲")
+    assert "上限" in squirrel.help_reward_problem(ledger, users + [{"nickname": "某乙", "created_at": old}],
+                                                   "某乙", "小晴", now)                      # 每天最多 3 次
+
+
+def test_chat_rate_limit_and_reports():
+    th = {"id": 1, "owner": "小晴", "peer": "小宇", "messages": [], "updated_at": ""}
+    for i in range(5):
+        th = chat.send_message(th, "小宇", "嗨" + str(i), "user")
+    minute = th["messages"][0]["created_at"]
+    assert chat.too_fast(th, "小宇", minute)
+    assert not chat.too_fast(th, "小晴", minute)
+    reports = [{"reported": "壞人", "reporter": "a"}, {"reported": "壞人", "reporter": "a"}, {"reported": "壞人", "reporter": "b"}]
+    assert chat.report_count(reports, "壞人") == 2
+
+
+def test_scam_words_expanded():
+    assert len(ai_helper.detect_scam_risk("加我 telegram 聊")) > 0
+    assert len(ai_helper.detect_scam_risk("恭喜中獎，先付運費")) >= 2
 
 
 def run_all():

@@ -1,0 +1,42 @@
+# check_ai.py —— AI 連線檢查（在終端機執行：python check_ai.py）
+# 會顯示目前的 .env 設定（金鑰只顯示前後幾碼）、實際問 AI 一個問題，
+# 失敗時用中文說明原因與修法。Demo 前一定要跑一次，看到「✅ AI 連線成功」才算準備好。
+
+import ai_helper
+
+
+def main():
+    """印出設定與連線結果"""
+    print("=" * 50)
+    print("中大圈 NCU Loop —— AI 連線檢查")
+    print("=" * 50)
+    result = ai_helper.test_connection()
+    for key in result["config"]:
+        print(key.ljust(12), "=", result["config"][key])
+    print("-" * 50)
+    if result["ok"]:
+        print("✅ AI 連線成功！", result["message"])
+        print("   AI 回覆：", result["reply"])
+        print("-" * 50)
+        sample = ai_helper.parse_form_text("我的AirPods好像落在總圖三樓", "item")
+        print("試做一句話填表：「我的AirPods好像落在總圖三樓」")
+        print("   來源：", sample["source"])
+        print("   結果：", sample["data"]["kind"], "／", sample["data"]["name"], "／", sample["data"]["category"],
+              "／", sample["data"]["location"])
+        if sample["source"] != "AI":
+            print("   ⚠️ 連線成功但填表退回規則版，原因：", ai_helper.LAST_STATUS["message"])
+    else:
+        print("❌ AI 沒有接通：", result["message"])
+        print()
+        print("常見修法：")
+        print("  1. .env 裡 USE_AI=true（全部小寫）")
+        print("  2. AI_PROVIDER=azure")
+        print("  3. AI_ENDPOINT 只填到 .com，例如 https://ncu-loop-ai.openai.azure.com")
+        print("  4. AI_MODEL 填 Azure 裡的「部署名稱」（Deployments 頁面那一欄）")
+        print("  5. AI_API_KEY 從 Azure 資源的「金鑰與端點」複製 KEY 1，前後不要有空白")
+        print("  6. 改完 .env 要重新執行這個檢查（Streamlit 也要重新啟動）")
+    print("=" * 50)
+
+
+if __name__ == "__main__":
+    main()

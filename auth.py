@@ -1,10 +1,11 @@
 # auth.py —— 帳號：註冊、登入、密碼雜湊
-# 依助教建議：改用「加鹽」雜湊（PBKDF2-SHA256，標準函式庫 hashlib 就有），密碼至少 6 碼
+# 依評審回饋（僅供參考）的建議：改用「加鹽」雜湊（PBKDF2-SHA256，標準函式庫 hashlib 就有），密碼至少 6 碼
 # 注意：這是示範等級的登入，不是正式安全方案（正式版應串接校方登入）
 
 import hashlib
 import os
 
+import safe_text
 from storage import now_text
 
 HASH_ROUNDS = 100000   # 雜湊重複次數，越多越難暴力破解
@@ -34,6 +35,8 @@ def register_user(users, nickname, password):
     nickname = nickname.strip()
     if len(nickname) < 2 or len(nickname) > 12:
         return {"ok": False, "message": "暱稱需要 2–12 個字", "user": None}
+    if not safe_text.valid_nickname(nickname):
+        return {"ok": False, "message": "暱稱只能用中文、英文、數字、底線或減號（不能有空白和符號）", "user": None}
     if nickname == "系統":
         return {"ok": False, "message": "這個暱稱保留給系統使用", "user": None}
     if find_user(users, nickname) is not None:

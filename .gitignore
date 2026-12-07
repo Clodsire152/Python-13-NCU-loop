@@ -2,8 +2,16 @@
 __pycache__/
 *.pyc
 *.tmp
+# 虛擬環境（不管取什麼名字都不要上傳）
 .venv/
+.ven/
 venv/
+env/
 # 使用中的資料不上傳（示範資料用 python seed_data.py 重新產生）
 data/*.json
 data/chats/*.json
+
+# 系統與編輯器產生的檔案
+.DS_Store
+Thumbs.db
+.vscode/

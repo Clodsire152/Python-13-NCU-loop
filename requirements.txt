@@ -1,5 +1,5 @@
-# 第一次能跑之後，請用 pip freeze | findstr streamlit（Mac 用 grep）查版本，
-# 把下面改成「==實際版本」鎖住，例如 streamlit==1.50.0，全組才會一致
-streamlit>=1.40
-requests>=2.31
-python-dotenv>=1.0
+# 由 tools/pin_requirements.py 自動產生：鎖定測試過、能正常執行的版本
+# 要升級套件時：pip install -U 套件名稱 → 測試 → 再執行一次這個檔案
+streamlit==1.68.0
+requests==2.34.2
+python-dotenv==1.2.4

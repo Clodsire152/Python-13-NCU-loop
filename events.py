@@ -1,6 +1,7 @@
 # events.py —— 活動資訊邏輯（M3，精簡版）：發布、瀏覽、標記有興趣
-# 依助教建議，活動只做精簡版；簡報主線放在「失物招領＋安全私訊」
+# 依評審回饋（僅供參考）的建議，活動只做精簡版；簡報主線放在「失物招領＋安全私訊」
 
+import safe_text
 from storage import now_text
 
 EVENT_CATEGORIES = ["學術講座", "藝文表演", "運動競賽", "志工服務", "社團招生", "其他"]
@@ -13,14 +14,14 @@ def create_event(title, org, category, place, start, end, description, tags, lin
         link = ""   # 只接受 http(s) 開頭的連結，避免奇怪的連結格式
     return {
         "id": 0,
-        "title": title.strip(),
-        "org": org.strip(),
+        "title": safe_text.clean_input(title, 60),
+        "org": safe_text.clean_input(org, 40),
         "category": category,
-        "place": place.strip(),
+        "place": safe_text.clean_input(place, 40),
         "start": start,
         "end": end,
-        "description": description.strip(),
-        "tags": tags,
+        "description": safe_text.clean_input(description, 500),
+        "tags": safe_text.clean_list(tags),
         "link": link,
         "owner": owner,
         "interested": [],
